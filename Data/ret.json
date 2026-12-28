@@ -1,0 +1,17 @@
+[
+  [
+    "arac",
+    202,
+    "UNIQUE constraint failed: arac.id"
+  ],
+  [
+    "arac",
+    203,
+    "NOT NULL constraint failed: arac.plaka"
+  ],
+  [
+    "arac",
+    204,
+    "FOREIGN KEY constraint failed"
+  ]
+]

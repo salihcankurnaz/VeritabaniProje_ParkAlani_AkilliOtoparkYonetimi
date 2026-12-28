@@ -1,0 +1,527 @@
+{
+  "queries": [
+    {
+      "n": 1,
+      "name": "Katlara göre doluluk",
+      "goal": "Hangi katın kapasitesi dolmak üzere?",
+      "tech": "VIEW, COUNT, GROUP BY",
+      "sql": "SELECT otopark, kat, kapasite, dolu, bos, oran AS \"doluluk %\"\nFROM v_doluluk\nORDER BY oran DESC, otopark, kat",
+      "group": "Analiz"
+    },
+    {
+      "n": 2,
+      "name": "En sık gelen 10 araç",
+      "goal": "Dönem içinde en çok giriş yapan araçları bulur.",
+      "tech": "COUNT, GROUP BY, LIMIT",
+      "sql": "SELECT plaka, COUNT(*) ziyaret, SUM(dakika) AS \"süre (dk)\"\nFROM v_islem WHERE date(giris) BETWEEN :ilk AND :son\n AND (:sube=0 OR otopark_id=:sube)\nGROUP BY plaka ORDER BY ziyaret DESC, plaka LIMIT 10",
+      "group": "Analiz"
+    },
+    {
+      "n": 3,
+      "name": "Kat ortalamasını aşan parklar",
+      "goal": "Uzun kalan araçları aynı kattaki tamamlanmış tüm oturumlarla karşılaştırır.",
+      "tech": "Correlated Subquery, AVG",
+      "sql": "WITH ort AS MATERIALIZED (\n SELECT otopark_id,kat,AVG(dakika) ortalama FROM v_sure\n GROUP BY otopark_id,kat\n)\nSELECT plaka, otopark, kat, giris, dakika\nFROM v_islem x WHERE date(giris) BETWEEN :ilk AND :son\n AND (:sube=0 OR otopark_id=:sube)\n AND dakika > (SELECT s.ortalama FROM ort s\n               WHERE s.otopark_id=x.otopark_id AND s.kat=x.kat)\nORDER BY dakika DESC, giris",
+      "group": "Analiz"
+    },
+    {
+      "n": 4,
+      "name": "Giriş yapmamış araçlar",
+      "goal": "Hiç kullanılmamış araç kayıtlarını tespit eder.",
+      "tech": "LEFT JOIN, IS NULL",
+      "sql": "SELECT a.plaka, t.ad AS tür FROM arac a\nINNER JOIN arac_turu t ON t.id=a.tur_id\nLEFT JOIN park p ON p.arac_id=a.id\nWHERE p.id IS NULL ORDER BY a.plaka",
+      "group": "Analiz"
+    },
+    {
+      "n": 5,
+      "name": "Aylık tahsilat değişimi",
+      "goal": "Giriş ayına göre tahsilatı ve önceki aya kıyasla değişimi hesaplar.",
+      "tech": "CTE, LAG, SUM",
+      "sql": "WITH aylik AS (\n SELECT substr(giris,1,7) ay, SUM(ucret) toplam\n FROM v_islem WHERE odeme_id IS NOT NULL AND date(giris) BETWEEN :ilk AND :son\n AND (:sube=0 OR otopark_id=:sube)\n GROUP BY ay\n), seri AS (\n SELECT *, LAG(toplam) OVER(ORDER BY ay) onceki FROM aylik\n)\nSELECT ay, toplam, onceki,\n ROUND(100.0*(toplam-onceki)/NULLIF(onceki,0),1) AS \"değişim %\"\nFROM seri ORDER BY ay",
+      "group": "Analiz"
+    },
+    {
+      "n": 6,
+      "name": "Her otoparkta ilk üç yer",
+      "goal": "En çok kullanılan üç yeri otopark bazında sıralar.",
+      "tech": "ROW_NUMBER, PARTITION BY",
+      "sql": "WITH sira AS (\n SELECT otopark,kod,COUNT(*) adet,\n ROW_NUMBER() OVER(PARTITION BY otopark ORDER BY COUNT(*) DESC,kod) no\n FROM v_islem WHERE date(giris) BETWEEN :ilk AND :son\n AND (:sube=0 OR otopark_id=:sube) GROUP BY otopark,kod\n)\nSELECT * FROM sira WHERE no<=3 ORDER BY otopark,no",
+      "group": "Analiz"
+    },
+    {
+      "n": 7,
+      "name": "Bekleyen tahsilatlar",
+      "goal": "Çıkışı yapılmış, ücretli ve ödenmemiş parkları listeler.",
+      "tech": "LEFT JOIN, WHERE",
+      "sql": "SELECT i.id,plaka,otopark,cikis,ucret\nFROM v_islem i LEFT JOIN odeme d ON d.park_id=i.id\nWHERE d.id IS NULL AND ucret>0 AND date(giris) BETWEEN :ilk AND :son\n AND (:sube=0 OR otopark_id=:sube)\nORDER BY ucret DESC,i.id",
+      "group": "Analiz"
+    },
+    {
+      "n": 8,
+      "name": "Abone kullanım payı",
+      "goal": "Her otoparkta abonelerin girişler içindeki oranını bulur.",
+      "tech": "CASE WHEN, GROUP BY",
+      "sql": "SELECT otopark, COUNT(*) toplam,\n SUM(CASE WHEN abone=1 THEN 1 ELSE 0 END) aboneli,\n ROUND(100.0*AVG(abone),1) AS \"pay %\"\nFROM v_islem WHERE date(giris) BETWEEN :ilk AND :son\n AND (:sube=0 OR otopark_id=:sube) GROUP BY otopark",
+      "group": "Analiz"
+    },
+    {
+      "n": 9,
+      "name": "Yoğun giriş saatleri",
+      "goal": "Seçilen eşiğe ulaşan saatleri belirler.",
+      "tech": "HAVING, COUNT",
+      "sql": "SELECT substr(giris,12,2) saat, COUNT(*) adet\nFROM v_islem WHERE date(giris) BETWEEN :ilk AND :son\n AND (:sube=0 OR otopark_id=:sube)\nGROUP BY saat HAVING COUNT(*)>=:esik ORDER BY adet DESC,saat",
+      "group": "Analiz"
+    },
+    {
+      "n": 10,
+      "name": "Tekrar gelen ücretli araçlar",
+      "goal": "Abonesiz giriş sayısı eşiğe ulaşan araçları bulur.",
+      "tech": "HAVING, SUM, DISTINCT",
+      "sql": "SELECT plaka,COUNT(*) adet,COUNT(DISTINCT date(giris)) gun,\n SUM(CASE WHEN odeme_id IS NOT NULL THEN ucret ELSE 0 END) tahsilat\nFROM v_islem WHERE abone=0 AND date(giris) BETWEEN :ilk AND :son\n AND (:sube=0 OR otopark_id=:sube)\nGROUP BY plaka HAVING COUNT(*)>=:esik ORDER BY adet DESC,plaka",
+      "group": "Analiz"
+    },
+    {
+      "n": 11,
+      "name": "Ortalamanın üstündeki yerler",
+      "goal": "Seçilen dönemde kullanılan yerlerin ortalama giriş sayısını aşanları bulur.",
+      "tech": "Subquery, AVG",
+      "sql": "WITH sayim AS (SELECT kod,COUNT(*) adet FROM v_islem\n WHERE date(giris) BETWEEN :ilk AND :son\n AND (:sube=0 OR otopark_id=:sube) GROUP BY kod)\nSELECT kod,adet FROM sayim\nWHERE adet>(SELECT AVG(adet) FROM sayim)\nORDER BY adet DESC,kod",
+      "group": "Analiz"
+    },
+    {
+      "n": 12,
+      "name": "En uzun parklar",
+      "goal": "Her araç türünün en uzun tamamlanmış parklarını bulur.",
+      "tech": "Correlated Subquery, MAX, INNER JOIN",
+      "sql": "WITH rekor AS MATERIALIZED (\n SELECT b.tur_id,MAX(s.dakika) en_uzun FROM v_sure s\n INNER JOIN arac b ON b.id=s.arac_id GROUP BY b.tur_id\n)\nSELECT t.ad, i.plaka, i.giris, i.dakika FROM v_islem i\nINNER JOIN arac a ON a.id=i.arac_id\nINNER JOIN arac_turu t ON t.id=a.tur_id\nWHERE i.dakika=(SELECT r.en_uzun FROM rekor r WHERE r.tur_id=a.tur_id)\nORDER BY t.ad,i.giris",
+      "group": "Analiz"
+    },
+    {
+      "n": 13,
+      "name": "İki otoparkı da kullananlar",
+      "goal": "Kampüs ve Çarşı girişleri olan plakaları bulur.",
+      "tech": "DISTINCT, IN, Subquery",
+      "sql": "SELECT DISTINCT plaka FROM v_sure WHERE otopark_id=1\n AND arac_id IN (SELECT arac_id FROM v_sure WHERE otopark_id=2)\nORDER BY plaka",
+      "group": "Analiz"
+    },
+    {
+      "n": 14,
+      "name": "Tarife karşılaştırması",
+      "goal": "Ücretli oturumların süre ve fiyat aralığını karşılaştırır.",
+      "tech": "INNER JOIN, MIN, MAX, AVG",
+      "sql": "SELECT t.ad,COUNT(*) adet,MIN(ucret) en_az,MAX(ucret) en_cok,\n ROUND(AVG(dakika),1) ort_dk,ROUND(AVG(ucret),2) ort_tl\nFROM v_islem i INNER JOIN tarife t ON i.tarife_id=t.id\nWHERE ucret>0 AND date(giris) BETWEEN :ilk AND :son\n AND (:sube=0 OR otopark_id=:sube) GROUP BY t.id,t.ad",
+      "group": "Analiz"
+    },
+    {
+      "n": 15,
+      "name": "Görevli iş yükü",
+      "goal": "Giriş yapan personelin işlem sayısını ve farklı araç sayısını karşılaştırır.",
+      "tech": "LEFT JOIN, COUNT DISTINCT",
+      "sql": "SELECT g.kod,g.vardiya,COUNT(p.id) giris_sayisi,\n COUNT(DISTINCT p.arac_id) farkli_arac, COUNT(DISTINCT y.kat_id) kat_sayisi\nFROM personel g LEFT JOIN park p ON p.personel_id=g.id\nLEFT JOIN yer y ON y.id=p.yer_id\nGROUP BY g.id,g.kod,g.vardiya ORDER BY giris_sayisi DESC,g.kod",
+      "group": "Analiz"
+    },
+    {
+      "n": 16,
+      "name": "Giriş ve çıkış arama",
+      "goal": "Plaka parçası, dönem ve duruma göre hareketleri getirir.",
+      "tech": "LIKE, BETWEEN, CASE WHEN",
+      "sql": "SELECT id, plaka, otopark, kod, giris, cikis, ucret,\n CASE WHEN cikis IS NULL THEN 'İçeride' WHEN abone THEN 'Abone'\n WHEN odeme_id IS NULL THEN 'Bekliyor' ELSE 'Ödendi' END durum\nFROM v_islem WHERE date(giris) BETWEEN :ilk AND :son\n AND (:sube=0 OR otopark_id=:sube)\n AND plaka LIKE '%' || :ara || '%'\n AND (:durum='Tümü' OR durum=:durum) ORDER BY giris DESC,id DESC",
+      "group": "Analiz"
+    },
+    {
+      "n": 17,
+      "name": "Kapasite özeti",
+      "goal": "Açık kapasiteyi, dolu ve boş yerleri sayar.",
+      "tech": "COUNT, ROUND",
+      "sql": "SELECT COUNT(*) kapasite,COUNT(park_id) dolu,COUNT(*)-COUNT(park_id) bos,\n coalesce(ROUND(100.0*COUNT(park_id)/NULLIF(COUNT(*),0),1),0) oran\nFROM v_yer WHERE aktif=1 AND (:sube=0 OR otopark_id=:sube)",
+      "group": "Panel"
+    },
+    {
+      "n": 18,
+      "name": "Dönem özeti",
+      "goal": "Giriş sayısını ve tahsilatı hesaplar.",
+      "tech": "SUM, CASE WHEN",
+      "sql": "SELECT COUNT(*) girisler,coalesce(SUM(CASE WHEN odeme_id IS NOT NULL\n THEN ucret ELSE 0 END),0) tahsilat FROM v_islem WHERE date(giris) BETWEEN :ilk AND :son\n AND (:sube=0 OR otopark_id=:sube)",
+      "group": "Panel"
+    },
+    {
+      "n": 19,
+      "name": "Günlük girişler",
+      "goal": "Giriş yapılan günlerdeki yoğunluğu gösterir.",
+      "tech": "GROUP BY",
+      "sql": "SELECT date(giris) gun, COUNT(*) adet FROM v_islem\nWHERE date(giris) BETWEEN :ilk AND :son\n AND (:sube=0 OR otopark_id=:sube) GROUP BY gun ORDER BY gun",
+      "group": "Panel"
+    },
+    {
+      "n": 20,
+      "name": "Ödeme dağılımı",
+      "goal": "Tahsilat adetlerini ödeme yöntemine ayırır.",
+      "tech": "GROUP BY",
+      "sql": "SELECT yontem,COUNT(*) adet FROM v_islem\nWHERE odeme_id IS NOT NULL AND date(giris) BETWEEN :ilk AND :son\n AND (:sube=0 OR otopark_id=:sube) GROUP BY yontem ORDER BY adet DESC",
+      "group": "Panel"
+    },
+    {
+      "n": 21,
+      "name": "Saatlik girişler",
+      "goal": "Giriş saatlerini karşılaştırır.",
+      "tech": "GROUP BY",
+      "sql": "SELECT substr(giris,12,2) saat,COUNT(*) adet FROM v_islem\nWHERE date(giris) BETWEEN :ilk AND :son\n AND (:sube=0 OR otopark_id=:sube) GROUP BY saat ORDER BY saat",
+      "group": "Panel"
+    },
+    {
+      "n": 22,
+      "name": "Park süresi dağılımı",
+      "goal": "Çıkışı olan parkları saat dilimlerine ayırır.",
+      "tech": "CASE WHEN, GROUP BY",
+      "sql": "SELECT CASE WHEN dakika<=60 THEN '0–1' WHEN dakika<=120 THEN '1–2'\n WHEN dakika<=180 THEN '2–3' WHEN dakika<=240 THEN '3–4' ELSE '4+' END saat,\n COUNT(*) adet FROM v_islem WHERE cikis IS NOT NULL AND date(giris) BETWEEN :ilk AND :son\n AND (:sube=0 OR otopark_id=:sube)\n GROUP BY saat ORDER BY saat",
+      "group": "Panel"
+    },
+    {
+      "n": 23,
+      "name": "Gün ve saat yoğunluğu",
+      "goal": "Haftanın günlerine göre giriş saatlerini sayar.",
+      "tech": "strftime, GROUP BY",
+      "sql": "SELECT (CAST(strftime('%w',giris) AS INTEGER)+6)%7 gun,\n CAST(substr(giris,12,2) AS INTEGER) saat,COUNT(*) adet FROM v_islem\n WHERE date(giris) BETWEEN :ilk AND :son\n AND (:sube=0 OR otopark_id=:sube) GROUP BY gun,saat ORDER BY gun,saat",
+      "group": "Panel"
+    },
+    {
+      "n": 24,
+      "name": "Park planı",
+      "goal": "Yerlerin anlık durumunu ve varsa plakayı getirir.",
+      "tech": "VIEW, ORDER BY",
+      "sql": "SELECT * FROM v_yer WHERE (:sube=0 OR otopark_id=:sube) ORDER BY otopark_id,kat,kod",
+      "group": "Panel"
+    },
+    {
+      "n": 25,
+      "name": "Kat doluluk grafiği",
+      "goal": "Seçilen tesiste doluluk yüzdelerini karşılaştırır.",
+      "tech": "COUNT, GROUP BY",
+      "sql": "SELECT otopark||' / '||kat bolum, ROUND(100.0*COUNT(park_id)/COUNT(*),1) oran\nFROM v_yer WHERE aktif=1 AND (:sube=0 OR otopark_id=:sube)\nGROUP BY otopark,kat ORDER BY otopark_id,kat",
+      "group": "Panel"
+    },
+    {
+      "n": 26,
+      "name": "Park hareketleri listesi",
+      "goal": "Yönetim ekranındaki kayıtları arar.",
+      "tech": "LIKE, ORDER BY",
+      "sql": "SELECT * FROM park\nWHERE (coalesce(id,'') || ' ' || coalesce(arac_id,'') || ' ' || coalesce(yer_id,'') || ' ' || coalesce(tarife_id,'') || ' ' || coalesce(personel_id,'') || ' ' || coalesce(giris,'') || ' ' || coalesce(cikis,'')) LIKE '%' || :ara || '%'\nORDER BY id DESC",
+      "group": "Yönetim"
+    },
+    {
+      "n": 27,
+      "name": "Ödemeler listesi",
+      "goal": "Yönetim ekranındaki kayıtları arar.",
+      "tech": "LIKE, ORDER BY",
+      "sql": "SELECT * FROM odeme\nWHERE (coalesce(id,'') || ' ' || coalesce(park_id,'') || ' ' || coalesce(yontem_id,'') || ' ' || coalesce(zaman,'')) LIKE '%' || :ara || '%'\nORDER BY id DESC",
+      "group": "Yönetim"
+    },
+    {
+      "n": 28,
+      "name": "Araçlar listesi",
+      "goal": "Yönetim ekranındaki kayıtları arar.",
+      "tech": "LIKE, ORDER BY",
+      "sql": "SELECT * FROM arac\nWHERE (coalesce(id,'') || ' ' || coalesce(tur_id,'') || ' ' || coalesce(plaka,'')) LIKE '%' || :ara || '%'\nORDER BY id DESC",
+      "group": "Yönetim"
+    },
+    {
+      "n": 29,
+      "name": "Abonelikler listesi",
+      "goal": "Yönetim ekranındaki kayıtları arar.",
+      "tech": "LIKE, ORDER BY",
+      "sql": "SELECT * FROM abonelik\nWHERE (coalesce(id,'') || ' ' || coalesce(arac_id,'') || ' ' || coalesce(otopark_id,'') || ' ' || coalesce(baslangic,'') || ' ' || coalesce(bitis,'')) LIKE '%' || :ara || '%'\nORDER BY id DESC",
+      "group": "Yönetim"
+    },
+    {
+      "n": 30,
+      "name": "Park yerleri listesi",
+      "goal": "Yönetim ekranındaki kayıtları arar.",
+      "tech": "LIKE, ORDER BY",
+      "sql": "SELECT * FROM yer\nWHERE (coalesce(id,'') || ' ' || coalesce(kat_id,'') || ' ' || coalesce(tur_id,'') || ' ' || coalesce(kod,'') || ' ' || coalesce(aktif,'')) LIKE '%' || :ara || '%'\nORDER BY id DESC",
+      "group": "Yönetim"
+    },
+    {
+      "n": 31,
+      "name": "Katlar listesi",
+      "goal": "Yönetim ekranındaki kayıtları arar.",
+      "tech": "LIKE, ORDER BY",
+      "sql": "SELECT * FROM kat\nWHERE (coalesce(id,'') || ' ' || coalesce(otopark_id,'') || ' ' || coalesce(ad,'')) LIKE '%' || :ara || '%'\nORDER BY id DESC",
+      "group": "Yönetim"
+    },
+    {
+      "n": 32,
+      "name": "Otoparklar listesi",
+      "goal": "Yönetim ekranındaki kayıtları arar.",
+      "tech": "LIKE, ORDER BY",
+      "sql": "SELECT * FROM otopark\nWHERE (coalesce(id,'') || ' ' || coalesce(ad,'') || ' ' || coalesce(semt,'')) LIKE '%' || :ara || '%'\nORDER BY id DESC",
+      "group": "Yönetim"
+    },
+    {
+      "n": 33,
+      "name": "Personel listesi",
+      "goal": "Yönetim ekranındaki kayıtları arar.",
+      "tech": "LIKE, ORDER BY",
+      "sql": "SELECT * FROM personel\nWHERE (coalesce(id,'') || ' ' || coalesce(kod,'') || ' ' || coalesce(vardiya,'')) LIKE '%' || :ara || '%'\nORDER BY id DESC",
+      "group": "Yönetim"
+    },
+    {
+      "n": 34,
+      "name": "Tarifeler listesi",
+      "goal": "Yönetim ekranındaki kayıtları arar.",
+      "tech": "LIKE, ORDER BY",
+      "sql": "SELECT * FROM tarife\nWHERE (coalesce(id,'') || ' ' || coalesce(ad,'') || ' ' || coalesce(saatlik,'') || ' ' || coalesce(tavan,'')) LIKE '%' || :ara || '%'\nORDER BY id DESC",
+      "group": "Yönetim"
+    },
+    {
+      "n": 35,
+      "name": "Araç türleri listesi",
+      "goal": "Yönetim ekranındaki kayıtları arar.",
+      "tech": "LIKE, ORDER BY",
+      "sql": "SELECT * FROM arac_turu\nWHERE (coalesce(id,'') || ' ' || coalesce(ad,'')) LIKE '%' || :ara || '%'\nORDER BY id DESC",
+      "group": "Yönetim"
+    },
+    {
+      "n": 36,
+      "name": "Yer türleri listesi",
+      "goal": "Yönetim ekranındaki kayıtları arar.",
+      "tech": "LIKE, ORDER BY",
+      "sql": "SELECT * FROM yer_turu\nWHERE (coalesce(id,'') || ' ' || coalesce(ad,'')) LIKE '%' || :ara || '%'\nORDER BY id DESC",
+      "group": "Yönetim"
+    },
+    {
+      "n": 37,
+      "name": "Ödeme yöntemleri listesi",
+      "goal": "Yönetim ekranındaki kayıtları arar.",
+      "tech": "LIKE, ORDER BY",
+      "sql": "SELECT * FROM yontem\nWHERE (coalesce(id,'') || ' ' || coalesce(ad,'')) LIKE '%' || :ara || '%'\nORDER BY id DESC",
+      "group": "Yönetim"
+    },
+    {
+      "n": 38,
+      "name": "Seçili vardiyalarda girişler",
+      "goal": "Sabah ve akşam görevlilerinin girişlerini kod parçasına göre süzer.",
+      "tech": "INNER JOIN, LIKE, IN",
+      "sql": "SELECT g.kod,g.vardiya,COUNT(*) girisler\nFROM personel g INNER JOIN v_islem i ON i.personel_id=g.id\nWHERE g.vardiya IN ('Sabah','Akşam') AND g.kod LIKE '%'||:ara||'%'\n AND date(giris) BETWEEN :ilk AND :son\n AND (:sube=0 OR otopark_id=:sube)\nGROUP BY g.kod,g.vardiya HAVING COUNT(*)>=:esik ORDER BY girisler DESC",
+      "group": "Analiz"
+    },
+    {
+      "n": 39,
+      "name": "Kart veya mobil ödeme",
+      "goal": "Elektronik ödeme yapan araçları plaka parçasıyla arar.",
+      "tech": "DISTINCT, IN, Subquery",
+      "sql": "SELECT DISTINCT plaka,otopark FROM v_islem WHERE date(giris) BETWEEN :ilk AND :son\n AND (:sube=0 OR otopark_id=:sube)\n AND plaka LIKE '%'||:ara||'%'\n AND id IN (SELECT d.park_id FROM odeme d\n INNER JOIN yontem m ON m.id=d.yontem_id WHERE m.ad IN ('Banka kartı','Mobil'))\nORDER BY plaka,otopark",
+      "group": "Analiz"
+    },
+    {
+      "n": 40,
+      "name": "Uzun süreli parklar",
+      "goal": "En az üç saat park eden otomobil ve hafif ticari araçları listeler.",
+      "tech": "IN, INNER JOIN, LIKE",
+      "sql": "SELECT i.plaka,t.ad,kod,dakika FROM v_islem i\nINNER JOIN arac a ON i.arac_id=a.id INNER JOIN arac_turu t ON t.id=a.tur_id\nWHERE t.ad IN ('Otomobil','Hafif ticari') AND dakika>=180\n AND i.plaka LIKE '%'||:ara||'%' AND date(giris) BETWEEN :ilk AND :son\n AND (:sube=0 OR otopark_id=:sube)\nORDER BY dakika DESC,i.plaka",
+      "group": "Analiz"
+    },
+    {
+      "n": 41,
+      "name": "Hafta sonu kullanılan yerler",
+      "goal": "Cumartesi veya pazar günleri giriş yapılan yerleri listeler.",
+      "tech": "DISTINCT, IN, LIKE",
+      "sql": "SELECT DISTINCT otopark,kat,kod FROM v_sure\nWHERE strftime('%w',giris) IN ('0','6') AND kod LIKE '%'||:ara||'%'\n AND date(giris) BETWEEN :ilk AND :son\n AND (:sube=0 OR otopark_id=:sube) ORDER BY otopark,kat,kod",
+      "group": "Analiz"
+    },
+    {
+      "n": 42,
+      "name": "Banka kartı kullanmayanlar",
+      "goal": "Ödeme yaptığı halde hiç banka kartı kullanmamış araçları bulur.",
+      "tech": "NOT IN, Subquery",
+      "sql": "SELECT DISTINCT plaka FROM v_islem WHERE odeme_id IS NOT NULL\n AND arac_id NOT IN (SELECT arac_id FROM v_islem WHERE yontem='Banka kartı')\nORDER BY plaka",
+      "group": "Analiz"
+    },
+    {
+      "n": 43,
+      "name": "Ortalama üstü tahsilatlar",
+      "goal": "Dönemin tahsilatlarını tüm ücretli ödemelerin ortalamasıyla karşılaştırır.",
+      "tech": "Subquery, AVG",
+      "sql": "SELECT id,plaka,kod,ucret FROM v_islem WHERE odeme_id IS NOT NULL\n AND ucret>(SELECT AVG(ucret) FROM v_islem WHERE odeme_id IS NOT NULL)\n AND date(giris) BETWEEN :ilk AND :son\n AND (:sube=0 OR otopark_id=:sube) ORDER BY ucret DESC,id",
+      "group": "Analiz"
+    }
+  ],
+  "tables": {
+    "park": {
+      "label": "Park hareketleri",
+      "fields": [
+        "arac_id",
+        "yer_id",
+        "tarife_id",
+        "personel_id",
+        "giris",
+        "cikis"
+      ],
+      "targets": {
+        "personel_id": "personel",
+        "tarife_id": "tarife",
+        "yer_id": "yer",
+        "arac_id": "arac"
+      },
+      "no": 26,
+      "insert": "INSERT INTO park (arac_id, yer_id, tarife_id, personel_id, giris, cikis) VALUES (:arac_id, :yer_id, :tarife_id, :personel_id, :giris, :cikis)",
+      "update": "UPDATE park SET arac_id=:arac_id, yer_id=:yer_id, tarife_id=:tarife_id, personel_id=:personel_id, giris=:giris, cikis=:cikis WHERE id=:id",
+      "delete": "DELETE FROM park WHERE id=:id"
+    },
+    "odeme": {
+      "label": "Ödemeler",
+      "fields": [
+        "park_id",
+        "yontem_id",
+        "zaman"
+      ],
+      "targets": {
+        "yontem_id": "yontem",
+        "park_id": "park"
+      },
+      "no": 27,
+      "insert": "INSERT INTO odeme (park_id, yontem_id, zaman) VALUES (:park_id, :yontem_id, :zaman)",
+      "update": "UPDATE odeme SET park_id=:park_id, yontem_id=:yontem_id, zaman=:zaman WHERE id=:id",
+      "delete": "DELETE FROM odeme WHERE id=:id"
+    },
+    "arac": {
+      "label": "Araçlar",
+      "fields": [
+        "tur_id",
+        "plaka"
+      ],
+      "targets": {
+        "tur_id": "arac_turu"
+      },
+      "no": 28,
+      "insert": "INSERT INTO arac (tur_id, plaka) VALUES (:tur_id, :plaka)",
+      "update": "UPDATE arac SET tur_id=:tur_id, plaka=:plaka WHERE id=:id",
+      "delete": "DELETE FROM arac WHERE id=:id"
+    },
+    "abonelik": {
+      "label": "Abonelikler",
+      "fields": [
+        "arac_id",
+        "otopark_id",
+        "baslangic",
+        "bitis"
+      ],
+      "targets": {
+        "otopark_id": "otopark",
+        "arac_id": "arac"
+      },
+      "no": 29,
+      "insert": "INSERT INTO abonelik (arac_id, otopark_id, baslangic, bitis) VALUES (:arac_id, :otopark_id, :baslangic, :bitis)",
+      "update": "UPDATE abonelik SET arac_id=:arac_id, otopark_id=:otopark_id, baslangic=:baslangic, bitis=:bitis WHERE id=:id",
+      "delete": "DELETE FROM abonelik WHERE id=:id"
+    },
+    "yer": {
+      "label": "Park yerleri",
+      "fields": [
+        "kat_id",
+        "tur_id",
+        "kod",
+        "aktif"
+      ],
+      "targets": {
+        "tur_id": "yer_turu",
+        "kat_id": "kat"
+      },
+      "no": 30,
+      "insert": "INSERT INTO yer (kat_id, tur_id, kod, aktif) VALUES (:kat_id, :tur_id, :kod, :aktif)",
+      "update": "UPDATE yer SET kat_id=:kat_id, tur_id=:tur_id, kod=:kod, aktif=:aktif WHERE id=:id",
+      "delete": "DELETE FROM yer WHERE id=:id"
+    },
+    "kat": {
+      "label": "Katlar",
+      "fields": [
+        "otopark_id",
+        "ad"
+      ],
+      "targets": {
+        "otopark_id": "otopark"
+      },
+      "no": 31,
+      "insert": "INSERT INTO kat (otopark_id, ad) VALUES (:otopark_id, :ad)",
+      "update": "UPDATE kat SET otopark_id=:otopark_id, ad=:ad WHERE id=:id",
+      "delete": "DELETE FROM kat WHERE id=:id"
+    },
+    "otopark": {
+      "label": "Otoparklar",
+      "fields": [
+        "ad",
+        "semt"
+      ],
+      "targets": {},
+      "no": 32,
+      "insert": "INSERT INTO otopark (ad, semt) VALUES (:ad, :semt)",
+      "update": "UPDATE otopark SET ad=:ad, semt=:semt WHERE id=:id",
+      "delete": "DELETE FROM otopark WHERE id=:id"
+    },
+    "personel": {
+      "label": "Personel",
+      "fields": [
+        "kod",
+        "vardiya"
+      ],
+      "targets": {},
+      "no": 33,
+      "insert": "INSERT INTO personel (kod, vardiya) VALUES (:kod, :vardiya)",
+      "update": "UPDATE personel SET kod=:kod, vardiya=:vardiya WHERE id=:id",
+      "delete": "DELETE FROM personel WHERE id=:id"
+    },
+    "tarife": {
+      "label": "Tarifeler",
+      "fields": [
+        "ad",
+        "saatlik",
+        "tavan"
+      ],
+      "targets": {},
+      "no": 34,
+      "insert": "INSERT INTO tarife (ad, saatlik, tavan) VALUES (:ad, :saatlik, :tavan)",
+      "update": "UPDATE tarife SET ad=:ad, saatlik=:saatlik, tavan=:tavan WHERE id=:id",
+      "delete": "DELETE FROM tarife WHERE id=:id"
+    },
+    "arac_turu": {
+      "label": "Araç türleri",
+      "fields": [
+        "ad"
+      ],
+      "targets": {},
+      "no": 35,
+      "insert": "INSERT INTO arac_turu (ad) VALUES (:ad)",
+      "update": "UPDATE arac_turu SET ad=:ad WHERE id=:id",
+      "delete": "DELETE FROM arac_turu WHERE id=:id"
+    },
+    "yer_turu": {
+      "label": "Yer türleri",
+      "fields": [
+        "ad"
+      ],
+      "targets": {},
+      "no": 36,
+      "insert": "INSERT INTO yer_turu (ad) VALUES (:ad)",
+      "update": "UPDATE yer_turu SET ad=:ad WHERE id=:id",
+      "delete": "DELETE FROM yer_turu WHERE id=:id"
+    },
+    "yontem": {
+      "label": "Ödeme yöntemleri",
+      "fields": [
+        "ad"
+      ],
+      "targets": {},
+      "no": 37,
+      "insert": "INSERT INTO yontem (ad) VALUES (:ad)",
+      "update": "UPDATE yontem SET ad=:ad WHERE id=:id",
+      "delete": "DELETE FROM yontem WHERE id=:id"
+    }
+  },
+  "params": {
+    "ilk": "2026-10-01",
+    "son": "2026-12-31",
+    "sube": 0,
+    "esik": 5,
+    "ara": "",
+    "durum": "Tümü"
+  }
+}
